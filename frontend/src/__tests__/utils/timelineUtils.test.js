@@ -4,7 +4,7 @@ import {
     getEdgeColor, getNodeShape, assignTracks, computeGaps,
     timeTicks, formatYear, generateNodeId, defaultLabel,
     createNode, generateEdgeId, createEdge, createTrack,
-    generateTrackId,
+    generateTrackId, duplicateNodesAndEdges
 } from '../../utils/timelineUtils.js';
 
 
@@ -253,3 +253,304 @@ describe('createTrack', () => {
   });
 });
 
+// ─── Appended to existing timelineUtils.test.js ──────────────────────────────
+
+import { describe, it, expect } from 'vitest';
+import {
+  parseSearchQuery,
+  searchNodes,
+  applySearchAndFilters,
+} from '../../utils/timelineUtils.js';
+import { evaluateFilter } from '../../utils/filterParser.js';
+
+// ─── Shared fixture ──────────────────────────────────────────────────────────
+
+const testNodes = [
+  { id: 'evt-1', kind: 'event', label: 'Exodus', subtype: 'miracle', group: 'israel', confidence: 'scriptural', tags: ['pentateuch', 'messianic'], time: { derived: { start: -1446, end: -1446 } }, note: 'Israel leaves Egypt' },
+{ id: 'evt-2', kind: 'event', label: 'Fall of Jerusalem', subtype: 'judgment', group: 'judah', confidence: 'traditional', tags: ['major-prophets'], time: { derived: { start: -586, end: -586 } }, note: 'Babylon destroys the temple' },
+{ id: 'person-1', kind: 'person', label: 'Moses', subtype: 'patriarch', group: 'israel', confidence: 'scriptural', roles: ['prophet', 'judge'], tags: ['pentateuch'], time: { derived: { start: -1526, end: -1446 } } },
+{ id: 'person-2', kind: 'person', label: 'Josiah', subtype: 'king', group: 'judah', confidence: 'scriptural', roles: ['king'], tags: [], time: { derived: { start: -640, end: -609 } } },
+{ id: 'cov-1', kind: 'covenant', label: 'Mosaic Covenant', status: 'fulfilled', confidence: 'scriptural', tags: ['pentateuch'], time: { derived: { start: -1446, end: null } } },
+{ id: 'period-1', kind: 'period', label: 'Intertestamental', group: 'world', confidence: 'inferred', tags: [], time: { derived: { start: -400, end: 4 } } },
+{ id: 'theme-1', kind: 'theme', label: 'Redemption', confidence: 'scriptural', tags: ['messianic'] },
+{ id: 'pol-1', kind: 'political', label: 'Babylon', group: 'world', trajectory: 'declining', confidence: 'traditional', tags: [], time: { derived: { start: -626, end: -539 } } },
+];
+
+const testDoc = {
+  meta: { title: 'Test', schemaVersion: 1, yearRange: [-2000, 100] },
+  nodes: testNodes,
+  edges: [],
+};
+
+// ─── parseSearchQuery ────────────────────────────────────────────────────────
+
+describe('parseSearchQuery', () => {
+  it('returns empty result for empty string', () => {
+    expect(parseSearchQuery('')).toEqual({ text: '', filters: [], timeRange: undefined });
+  });
+
+  it('parses bare text', () => {
+    const r = parseSearchQuery('exodus');
+    expect(r.text).toBe('exodus');
+    expect(r.filters).toHaveLength(0);
+  });
+
+  it('parses field:value filter', () => {
+    const r = parseSearchQuery('kind:person');
+    expect(r.text).toBe('');
+    expect(r.filters).toEqual([{ field: 'kind', value: 'person' }]);
+  });
+
+  it('parses multiple field filters', () => {
+    const r = parseSearchQuery('kind:person tag:messianic');
+    expect(r.filters).toEqual([
+      { field: 'kind', value: 'person' },
+      { field: 'tag', value: 'messianic' },
+    ]);
+  });
+
+  it('parses quoted exact phrase', () => {
+    const r = parseSearchQuery('"fall of jerusalem"');
+    expect(r.text).toBe('fall of jerusalem');
+    expect(r.exactPhrases).toEqual(['fall of jerusalem']);
+  });
+
+  it('parses mixed text and filters', () => {
+    const r = parseSearchQuery('exodus kind:event');
+    expect(r.text).toBe('exodus');
+    expect(r.filters).toEqual([{ field: 'kind', value: 'event' }]);
+  });
+
+  it('parses before: time filter', () => {
+    const r = parseSearchQuery('kind:event before:-586');
+    expect(r.timeRange).toEqual({ before: -586 });
+  });
+
+  it('parses after: time filter', () => {
+    const r = parseSearchQuery('after:-1000');
+    expect(r.timeRange).toEqual({ after: -1000 });
+  });
+
+  it('parses before and after together', () => {
+    const r = parseSearchQuery('before:-500 after:-1000');
+    expect(r.timeRange).toEqual({ before: -500, after: -1000 });
+  });
+
+  it('ignores unknown field tokens (treats as text)', () => {
+    const r = parseSearchQuery('foo:bar');
+    expect(r.text).toBe('foo:bar');
+    expect(r.filters).toHaveLength(0);
+  });
+
+  it('handles non-numeric before/after as text', () => {
+    const r = parseSearchQuery('before:abc');
+    expect(r.text).toBe('before:abc');
+    expect(r.timeRange).toBeUndefined();
+  });
+});
+
+// ─── searchNodes ─────────────────────────────────────────────────────────────
+
+describe('searchNodes', () => {
+  it('returns all IDs for empty query', () => {
+    const result = searchNodes(testNodes, parseSearchQuery(''));
+    expect(result.size).toBe(testNodes.length);
+  });
+
+  it('matches by label text', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('exodus'));
+    expect(result.has('evt-1')).toBe(true);
+    expect(result.has('evt-2')).toBe(false);
+  });
+
+  it('matches by note text', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('babylon'));
+    expect(result.has('evt-2')).toBe(true);
+    expect(result.has('pol-1')).toBe(true); // "Babylon" is in label → matches
+  });
+
+  it('matches by tag', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('tag:pentateuch'));
+    expect(result.has('evt-1')).toBe(true);
+    expect(result.has('person-1')).toBe(true);
+    expect(result.has('cov-1')).toBe(true);
+    expect(result.has('evt-2')).toBe(false);
+  });
+
+  it('matches by kind filter', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('kind:person'));
+    expect(result.has('person-1')).toBe(true);
+    expect(result.has('person-2')).toBe(true);
+    expect(result.has('evt-1')).toBe(false);
+  });
+
+  it('matches by confidence filter', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('confidence:scriptural'));
+    expect(result.has('evt-1')).toBe(true);
+    expect(result.has('pol-1')).toBe(false); // traditional
+  });
+
+  it('matches by subtype filter', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('subtype:king'));
+    expect(result.has('person-2')).toBe(true);
+    expect(result.has('person-1')).toBe(false);
+  });
+
+  it('matches by time range (before)', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('before:-600'));
+    expect(result.has('evt-1')).toBe(true);   // -1446
+    expect(result.has('person-1')).toBe(true); // -1526
+    expect(result.has('evt-2')).toBe(false);  // -586
+    expect(result.has('period-1')).toBe(false); // -400
+  });
+
+  it('matches by time range (after)', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('after:-600'));
+    expect(result.has('evt-2')).toBe(true);   // -586
+    expect(result.has('evt-1')).toBe(false);  // -1446
+  });
+
+  it('excludes undated nodes from time range filters', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('before:0'));
+    expect(result.has('theme-1')).toBe(false); // no time
+  });
+
+  it('AND logic: text + filter must both match', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('exodus kind:event'));
+    expect(result.has('evt-1')).toBe(true);
+    expect(result.has('person-1')).toBe(false); // has "exodus" in note? No. And kind is person.
+  });
+
+  it('matches exact phrase', () => {
+    const result = searchNodes(testNodes, parseSearchQuery('"fall of jerusalem"'));
+    expect(result.has('evt-2')).toBe(true);
+    expect(result.has('evt-1')).toBe(false);
+  });
+});
+
+// ─── applySearchAndFilters ───────────────────────────────────────────────────
+
+describe('applySearchAndFilters', () => {
+  it('returns empty set when nothing is active', () => {
+    const dimmed = applySearchAndFilters(testDoc, null, []);
+    expect(dimmed.size).toBe(0);
+  });
+
+  it('dims non-matching nodes when search is active', () => {
+    const parsed = parseSearchQuery('kind:person');
+    const dimmed = applySearchAndFilters(testDoc, parsed, []);
+    // Only person-1 and person-2 should NOT be dimmed
+    expect(dimmed.has('person-1')).toBe(false);
+    expect(dimmed.has('person-2')).toBe(false);
+    expect(dimmed.has('evt-1')).toBe(true);
+    expect(dimmed.has('evt-2')).toBe(true);
+  });
+
+  it('dims nodes failing filter clauses', () => {
+    const clauses = [{ field: 'confidence', op: '==', value: 'scriptural' }];
+    const dimmed = applySearchAndFilters(testDoc, null, clauses);
+    expect(dimmed.has('evt-1')).toBe(false);   // scriptural
+    expect(dimmed.has('pol-1')).toBe(true);    // traditional
+    expect(dimmed.has('period-1')).toBe(true); // inferred
+  });
+
+  it('dims nodes failing EITHER search or filter (AND logic)', () => {
+    const parsed = parseSearchQuery('kind:event');
+    const clauses = [{ field: 'confidence', op: '==', value: 'scriptural' }];
+    const dimmed = applySearchAndFilters(testDoc, parsed, clauses);
+    // evt-1: kind=event ✓, confidence=scriptural ✓ → NOT dimmed
+    expect(dimmed.has('evt-1')).toBe(false);
+    // evt-2: kind=event ✓, confidence=traditional ✗ → dimmed
+    expect(dimmed.has('evt-2')).toBe(true);
+    // person-1: kind=person ✗ → dimmed
+    expect(dimmed.has('person-1')).toBe(true);
+  });
+
+  it('returns empty set when search is closed and no filters', () => {
+    const dimmed = applySearchAndFilters(testDoc, null, []);
+    expect(dimmed.size).toBe(0);
+  });
+
+  it('dims all when search matches nothing', () => {
+    const parsed = parseSearchQuery('zzzznotfound');
+    const dimmed = applySearchAndFilters(testDoc, parsed, []);
+    expect(dimmed.size).toBe(testNodes.length);
+  });
+});
+
+
+describe('duplicateNodesAndEdges', () => {
+  function makeDoc() {
+    return {
+      nodes: [
+        { id: 'evt-1', kind: 'event', label: 'Exodus', time: { derived: { start: -1446, end: -1446 }, confidence: 'approximate' }, source: ['Ex 12:41'] },
+        { id: 'evt-2', kind: 'event', label: 'Jordan', time: { derived: { start: -1406, end: -1406 }, confidence: 'approximate' } },
+        { id: 'person-1', kind: 'person', label: 'Moses', time: { derived: { start: -1526, end: -1406 }, confidence: 'approximate' }, roles: ['prophet'] },
+      ],
+      edges: [
+        { id: 'edge-1', from: 'evt-1', to: 'evt-2', kind: 'precedes', confidence: 'certain' },
+        { id: 'edge-2', from: 'person-1', to: 'evt-1', kind: 'teacher_of', confidence: 'certain' },
+      ],
+    };
+  }
+
+  it('duplicates two nodes with new sequential IDs and "(copy)" suffix', () => {
+    const { newNodes } = duplicateNodesAndEdges(['evt-1', 'evt-2'], [], makeDoc());
+    expect(newNodes.length).toBe(2);
+    expect(newNodes[0].id).toBe('evt-3');
+    expect(newNodes[0].label).toBe('Exodus (copy)');
+    expect(newNodes[1].id).toBe('evt-4');
+    expect(newNodes[1].label).toBe('Jordan (copy)');
+  });
+
+  it('duplicates explicitly selected edge with remapped endpoints', () => {
+    const { newEdges } = duplicateNodesAndEdges(['evt-1', 'evt-2'], ['edge-1'], makeDoc());
+    expect(newEdges.length).toBe(1);
+    expect(newEdges[0].id).toBe('edge-3');
+    expect(newEdges[0].from).toBe('evt-3');
+    expect(newEdges[0].to).toBe('evt-4');
+  });
+
+  it('duplicates implicit edge when both endpoints are in selection', () => {
+    const { newEdges } = duplicateNodesAndEdges(['evt-1', 'evt-2'], [], makeDoc());
+    expect(newEdges.length).toBe(1);
+    expect(newEdges[0].from).toBe('evt-3');
+    expect(newEdges[0].to).toBe('evt-4');
+  });
+
+  it('keeps original endpoint when only one side is in selection', () => {
+    const { newNodes, newEdges } = duplicateNodesAndEdges(['evt-1'], ['edge-2'], makeDoc());
+    expect(newNodes[0].id).toBe('evt-3');
+    expect(newEdges[0].from).toBe('person-1'); // not selected → stays
+    expect(newEdges[0].to).toBe('evt-3');      // selected → remapped
+  });
+
+  it('does not duplicate implicit edge when only one endpoint is in selection', () => {
+    const { newEdges } = duplicateNodesAndEdges(['evt-1'], [], makeDoc());
+    expect(newEdges.length).toBe(0);
+  });
+
+  it('resets locked to false on copies', () => {
+    const doc = {
+      nodes: [{ id: 'evt-1', kind: 'event', label: 'Locked', locked: true, time: { derived: { start: -100, end: -100 }, confidence: 'exact' } }],
+      edges: [],
+    };
+    const { newNodes } = duplicateNodesAndEdges(['evt-1'], [], doc);
+    expect(newNodes[0].locked).toBe(false);
+  });
+
+  it('handles empty selection gracefully', () => {
+    const { newNodes, newEdges } = duplicateNodesAndEdges([], [], makeDoc());
+    expect(newNodes).toEqual([]);
+    expect(newEdges).toEqual([]);
+  });
+
+  it('deep-clones nested objects', () => {
+    const doc = makeDoc();
+    const { newNodes } = duplicateNodesAndEdges(['person-1'], [], doc);
+    const copy = newNodes[0];
+    expect(copy.roles).toEqual(['prophet']);
+    copy.roles.push('leader');
+    expect(doc.nodes.find((n) => n.id === 'person-1').roles).toEqual(['prophet']);
+  });
+});

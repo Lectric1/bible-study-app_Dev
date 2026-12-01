@@ -1,0 +1,36 @@
+[
+  {
+    "name": "Disputed dates",
+    "clauses": [{ "field": "confidence", "op": "==", "value": "inferred" }]
+  },
+  {
+    "name": "Scriptural only",
+    "clauses": [{ "field": "confidence", "op": "==", "value": "scriptural" }]
+  },
+  {
+    "name": "Prophetic chain",
+    "clauses": [
+      { "field": "kind", "op": "==", "value": "event" },
+      { "field": "subtype", "op": "in", "value": ["miracle", "messianic"] }
+    ]
+  },
+  {
+    "name": "World history",
+    "clauses": [{ "field": "group", "op": "==", "value": "world" }]
+  },
+  {
+    "name": "Intertestamental gap",
+    "clauses": [{ "field": "kind", "op": "==", "value": "period" }]
+  },
+  {
+    "name": "Covenants",
+    "clauses": [{ "field": "kind", "op": "==", "value": "covenant" }]
+  },
+  {
+    "name": "Kings of Israel",
+    "clauses": [
+      { "field": "kind", "op": "==", "value": "person" },
+      { "field": "group", "op": "==", "value": "israel" }
+    ]
+  }
+]

@@ -28,12 +28,11 @@ const makeDoc = (nodes = [], edges = []) => ({
 });
 
 const baseProps = (node, edge, doc) => ({
-    selection: node ? { type: 'node', id: node.id } : { type: 'edge', id: edge.id },
-    node,
-    edge,
+    nodes: node ? [node] : [],
+    edges: edge ? [edge] : [],
     doc,
     dispatch: vi.fn(),
-    onClose: vi.fn(),
+                                        onClose: vi.fn(),
 });
 
 describe('InspectorPanel', () => {

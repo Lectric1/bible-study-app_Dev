@@ -444,4 +444,35 @@ export const api = {
   //timelines
   listTimelines: () => request('/timelines'),
   getTimeline: (id) => request(`/timelines/${id}`),
+  saveTimeline: (id, doc) => request(`/timelines/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(doc),
+  }),
+
+  autosaveTimeline: (id, doc) => request(`/timelines/${id}/autosave`, {
+    method: 'PUT',
+    body: JSON.stringify(doc),
+  }),
+
+  importTimeline: (doc) => request('/timelines/import', {
+    method: 'POST',
+    body: JSON.stringify({ doc }),
+  }),
+
+  createTimeline: (payload) => request('/timelines', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
+
+  deleteTimeline: (id) => request(`/timelines/${id}`, {
+    method: 'DELETE',
+  }),
+
+  getTimelinePrefs: () => request('/timelines/preferences'),
+
+  setTimelinePref: (key, value) => request(`/timelines/preferences/${key}`, {
+    method: 'PUT',
+    body: JSON.stringify({ value }),
+  }),
+
 };

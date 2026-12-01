@@ -85,3 +85,96 @@ describe('Timeline Routes', () => {
         expect(res.body.meta.title).toBe('Shared TL');
     });
 });
+
+describe('PUT /api/timelines/:id', () => {
+    let app, agent, admin, timelineId, doc;
+
+    beforeEach(async () => {
+        app = await getApp();
+        agent = createAuthAgent(app);
+        admin = await bootstrapTestAdmin(agent);
+
+        const tl = await prisma.timeline.create({
+            data: { userId: admin.id, title: 'Save Test', yearStart: -2000, yearEnd: 100 },
+        });
+        timelineId = tl.id;
+
+        doc = {
+            meta: { title: 'Save Test', author: 'a', schemaVersion: 1, version: 1, defaultChronology: 'thiele', yearRange: [-2000, 100] },
+            nodes: [{ id: 'evt-1', kind: 'event', label: 'Exodus', time: { derived: { start: -1446, end: -1446 }, confidence: 'approximate' } }],
+            edges: [],
+            display: { tracks: [] },
+        };
+    });
+
+    it('saves and bumps version', async () => {
+        const res = await agent
+        .put(`/api/timelines/${timelineId}`)
+        .send(doc)
+        .expect(200);
+
+        expect(res.body.ok).toBe(true);
+        expect(res.body.version).toBe(2);
+    });
+
+    it('returns 404 for non-existent timeline', async () => {
+        await agent
+        .put('/api/timelines/nonexistent-id')
+        .send(doc)
+        .expect(404);
+    });
+
+    it('returns 403 for non-owner without share', async () => {
+        const other = await createTestUser(agent, { username: 'putother' });
+        const otherAgent = createAuthAgent(app);
+        await loginAs(otherAgent, 'putother', 'userpass123');
+
+        await otherAgent
+        .put(`/api/timelines/${timelineId}`)
+        .send(doc)
+        .expect(403);
+    });
+});
+
+describe('PUT /api/timelines/:id/autosave', () => {
+    let app, agent, admin, timelineId, doc;
+
+    beforeEach(async () => {
+        app = await getApp();
+        agent = createAuthAgent(app);
+        admin = await bootstrapTestAdmin(agent);
+
+        const tl = await prisma.timeline.create({
+            data: { userId: admin.id, title: 'AutoSave Test', yearStart: -2000, yearEnd: 100 },
+        });
+        timelineId = tl.id;
+
+        doc = {
+            meta: { title: 'AutoSave Test', author: 'a', schemaVersion: 1, version: 1, defaultChronology: 'thiele', yearRange: [-2000, 100] },
+            nodes: [{ id: 'evt-1', kind: 'event', label: 'Exodus', time: { derived: { start: -1446, end: -1446 }, confidence: 'approximate' } }],
+            edges: [],
+            display: { tracks: [] },
+        };
+    });
+
+    it('saves without bumping version', async () => {
+        const res = await agent
+        .put(`/api/timelines/${timelineId}/autosave`)
+        .send(doc)
+        .expect(200);
+
+        expect(res.body.ok).toBe(true);
+        expect(res.body.version).toBe(1);
+    });
+
+    it('returns 403 for non-owner without share', async () => {
+        const other = await createTestUser(agent, { username: 'autoother' });
+        const otherAgent = createAuthAgent(app);
+        await loginAs(otherAgent, 'autoother', 'userpass123');
+
+        await otherAgent
+        .put(`/api/timelines/${timelineId}/autosave`)
+        .send(doc)
+        .expect(403);
+    });
+});

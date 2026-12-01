@@ -13,6 +13,7 @@ import {
     setPreference,
 } from '../src/services/timelineStorage.js';
 import { loadFixture } from '../timelineSchema/fixtures/loadFixture.js';
+import { request } from './helpers.js';
 
 describe('timelineStorage', () => {
     let testUserId;
@@ -150,5 +151,34 @@ describe('timelineStorage', () => {
         await deleteTimeline(tl.id);
         const loaded = await readTimeline(tl.id);
         expect(loaded).toBeNull();
+    });
+
+    it('creates a new timeline from a valid doc', async () => {
+        const doc = {
+            meta: { title: 'Imported', author: 'Test', schemaVersion: 1, version: 1, defaultChronology: 'thiele', yearRange: [-2000, 0] },
+            nodes: [{ id: 'evt-1', kind: 'event', label: 'X' }],
+            edges: [],
+            display: { tracks: [{ id: 't1', label: 'Main', color: '#2563eb', filter: 'kind=event' }] },
+        };
+
+        const res = await request('/timelines/import', {
+            method: 'POST',
+            body: { doc },
+            auth: true,
+        });
+
+        expect(res.status).toBe(200);
+        expect(res.body.id).toBeDefined();
+        expect(typeof res.body.id).toBe('string');
+    });
+
+    it('rejects malformed body', async () => {
+        const res = await request('/timelines/import', {
+            method: 'POST',
+            body: { doc: { foo: 'bar' } },
+            auth: true,
+        });
+
+        expect(res.status).toBe(400);
     });
 });

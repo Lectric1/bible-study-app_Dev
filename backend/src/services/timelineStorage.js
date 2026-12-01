@@ -28,14 +28,27 @@ export async function listTimelinesForUser(userId) {
   const [owned, shared] = await Promise.all([
     prisma.timeline.findMany({
       where: { userId },
-      select: { id: true, title: true, updatedAt: true, version: true },
+      select: {
+        id: true,
+        title: true,
+        updatedAt: true,
+        version: true,
+        _count: { select: { nodes: true, edges: true } },
+      },
       orderBy: { updatedAt: 'desc' },
     }),
     prisma.timelineShare.findMany({
       where: { userId },
       include: {
         timeline: {
-          select: { id: true, title: true, updatedAt: true, version: true, userId: true },
+          select: {
+            id: true,
+            title: true,
+            updatedAt: true,
+            version: true,
+            userId: true,
+            _count: { select: { nodes: true, edges: true } },
+          },
         },
       },
     }),
@@ -263,9 +276,11 @@ function assembleDoc(timeline) {
       schemaVersion: timeline.schemaVersion,
       version: timeline.version,
       defaultChronology: timeline.defaultChronology,
-      yearRange: [timeline.yearStart, timeline.yearEnd],
+        yearRange: timeline.yearStart != null && timeline.yearEnd != null
+        ? [timeline.yearStart, timeline.yearEnd]
+        : [-5000, 100],
     },
-    nodes: timeline.nodes.map((n) => {
+    nodes: (timeline.nodes || []).map((n) => {
       const node = { id: n.id, kind: n.kind, label: n.label };
       if (n.subtype) node.subtype = n.subtype;
       if (n.time) node.time = n.time;
@@ -290,7 +305,7 @@ function assembleDoc(timeline) {
       if (n.note) node.note = n.note;
       return node;
     }),
-    edges: timeline.edges.map((e) => {
+    edges: (timeline.edges || []).map((e) => {
       const edge = { id: e.id, from: e.fromId, to: e.toId, kind: e.kind, confidence: e.confidence };
       if (e.subtype) edge.subtype = e.subtype;
       if (e.source) edge.source = e.source;
@@ -318,3 +333,5 @@ function assembleDoc(timeline) {
     },
   };
 }
+
+

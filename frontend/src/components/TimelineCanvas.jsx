@@ -9,7 +9,6 @@ import { getIconElements } from '../utils/lucideSvg.js';
 import 'd3-transition';
 import NodeMinimenu from './NodeMinimenu';
 
-
 const LANE_HEIGHT = 60;
 const AXIS_HEIGHT = 30;
 const PADDING = { top: 20, right: 40, bottom: AXIS_HEIGHT + 10, left: 40 };
@@ -18,11 +17,22 @@ export default function TimelineCanvas({
     doc,
     height = 600,
     onClusterTap = () => {},
-    onSelectNode = () => {},
-    onSelectEdge = () => {},
-    onCreateNode = () => {},
-    onCreateEdge = () => {},
-    selectedNodeId = null,
+                                       readOnly = false,
+                                       onSelectNode = () => {},
+                                       onSelectEdge = () => {},
+                                       onCreateNode = () => {},
+                                       onCreateEdge = () => {},
+                                       selectedNodeIds = new Set(),
+                                       selectedEdgeIds = new Set(),
+                                       lockedNodeIds = new Set(),
+                                       onToggleSelectNode = () => {},
+                                       onToggleSelectEdge = () => {},
+                                       onMarqueeSelect = () => {},
+                                       dimmedIds = new Set(),
+                                       warningNodeIds = new Set(),
+                                       warningEdgeIds = new Set(),
+                                       onHoverNode = () => {},
+                                       onHoverLeave = () => {},
 }) {
     const svgRef = useRef(null);
 
@@ -36,7 +46,7 @@ export default function TimelineCanvas({
     );
     const sortedNodes = useMemo(
         () =>
-        [...doc.nodes]
+        [...(doc.nodes || [])]
         .filter((n) => n.time?.derived?.start != null)
         .sort((a, b) => a.time.derived.start - b.time.derived.start),
                                 [doc]
@@ -115,13 +125,34 @@ export default function TimelineCanvas({
         .attr('fill', '#6b7280')
         .text((d) => d.label);
 
-        // ─── Render functions ────────────────────────────────────────────
+        // ─── Render groups ───────────────────────────────────────────────
         const nodeGroup = g.append('g').attr('class', 'nodes');
         const edgeGroup = g.append('g').attr('class', 'edges');
         const gapGroup = g.append('g').attr('class', 'gaps');
         const axisGroup = svg.append('g').attr('class', 'time-axis');
 
+        // Marquee rect (hidden until drag)
+        const marqueeRect = svg.append('rect')
+        .attr('class', 'marquee-rect')
+        .attr('fill', 'rgba(180, 83, 9, 0.08)')
+        .attr('stroke', '#b45309')
+        .attr('stroke-width', 1)
+        .attr('stroke-dasharray', '4,3')
+        .attr('display', 'none')
+        .attr('vector-effect', 'non-scaling-stroke')
+        .style('pointer-events', 'none');
+
         const nodeMap = new Map(doc.nodes.map((n) => [n.id, n]));
+
+        // ─── Helper: get node center position ────────────────────────────
+        function getNodeCenter(nodeId) {
+            const node = nodeMap.get(nodeId);
+            if (!node?.time?.derived) return null;
+            const x = xScale(node.time.derived.start);
+            const trackIdx = trackAssignment.get(nodeId) || 0;
+            const y = PADDING.top + trackIdx * LANE_HEIGHT + LANE_HEIGHT / 2;
+            return { x, y };
+        }
 
         function renderNodes(ppy) {
             const visibleIds = cullNodes(doc.nodes, containmentTree, ppy);
@@ -183,45 +214,49 @@ export default function TimelineCanvas({
                 });
             }
 
-            // ── Cluster detection: group icon nodes whose hit-circles overlap ──
+            // ── Cluster detection (disabled in read-only/timeline view) ──
             const CLUSTER_RADIUS = 22;
-            const iconNodeList = [];
-            for (const n of visibleNodes) {
-                if (!ICON_KINDS.has(n.kind) || n.time?.derived?.start == null) continue;
-                const x = xScale(n.time.derived.start);
-                const y = yPositions.get(n.id) ?? 0;
-                iconNodeList.push({ id: n.id, x, y });
-            }
+            let clusters = [];
+            let clusteredIds = new Set();
 
-            const clusters = [];
-            const assigned = new Set();
+            if (!readOnly) {
+                const iconNodeList = [];
+                for (const n of visibleNodes) {
+                    if (!ICON_KINDS.has(n.kind) || n.time?.derived?.start == null) continue;
+                    const x = xScale(n.time.derived.start);
+                    const y = yPositions.get(n.id) ?? 0;
+                    iconNodeList.push({ id: n.id, x, y });
+                }
 
-            for (const node of iconNodeList) {
-                if (assigned.has(node.id)) continue;
-                const cluster = [node];
-                assigned.add(node.id);
+                const assigned = new Set();
 
-                for (const other of iconNodeList) {
-                    if (assigned.has(other.id)) continue;
-                    const dx = other.x - node.x;
-                    const dy = other.y - node.y;
-                    if (Math.sqrt(dx * dx + dy * dy) < CLUSTER_RADIUS * 2) {
-                        cluster.push(other);
-                        assigned.add(other.id);
+                for (const node of iconNodeList) {
+                    if (assigned.has(node.id)) continue;
+                    const cluster = [node];
+                    assigned.add(node.id);
+
+                    for (const other of iconNodeList) {
+                        if (assigned.has(other.id)) continue;
+                        const dx = other.x - node.x;
+                        const dy = other.y - node.y;
+                        if (Math.sqrt(dx * dx + dy * dy) < CLUSTER_RADIUS * 2) {
+                            cluster.push(other);
+                            assigned.add(other.id);
+                        }
+                    }
+
+                    if (cluster.length > 1) {
+                        const cx = cluster.reduce((s, n) => s + n.x, 0) / cluster.length;
+                        const cy = cluster.reduce((s, n) => s + n.y, 0) / cluster.length;
+                        clusters.push({ nodes: cluster, cx, cy });
                     }
                 }
 
-                if (cluster.length > 1) {
-                    const cx = cluster.reduce((s, n) => s + n.x, 0) / cluster.length;
-                    const cy = cluster.reduce((s, n) => s + n.y, 0) / cluster.length;
-                    clusters.push({ nodes: cluster, cx, cy });
-                }
+                clusteredIds = new Set();
+                clusters.forEach((c) => c.nodes.forEach((n) => clusteredIds.add(n.id)));
             }
 
-            const clusteredIds = new Set();
-            clusters.forEach((c) => c.nodes.forEach((n) => clusteredIds.add(n.id)));
-
-
+            // ── Render nodes ──
             nodeGroup.selectAll('.node')
             .data(visibleNodes, (d) => d.id)
             .join('g')
@@ -229,6 +264,8 @@ export default function TimelineCanvas({
             .each(function (d) {
                 const el = d3.select(this);
                 el.selectAll('*').remove();
+                const isDimmed = dimmedIds.has(d.id);
+                el.attr('opacity', isDimmed ? 0.15 : 1);
 
                 const trackIdx = trackAssignment.get(d.id) || 0;
                 const y = yPositions.get(d.id) ?? (PADDING.top + trackIdx * LANE_HEIGHT + LANE_HEIGHT / 2);
@@ -238,6 +275,35 @@ export default function TimelineCanvas({
                 const x1 = xScale(t.start);
                 const x2 = t.end != null ? xScale(t.end) : null;
                 const fill = getKindFill(d.kind);
+                const isSelected = selectedNodeIds.has(d.id);
+                const isLocked = lockedNodeIds.has(d.id);
+
+                // ── Selection ring (behind node content) ──
+                if (isSelected) {
+                    if (LINE_STYLES[d.kind]) {
+                        const lineEnd = x2 != null && x2 > x1 ? x2 : x1 + 12;
+                        el.append('rect')
+                        .attr('class', 'selection-ring')
+                        .attr('x', x1 - 8).attr('y', y - 8)
+                        .attr('width', lineEnd - x1 + 16)
+                        .attr('height', 16)
+                        .attr('rx', 4)
+                        .attr('fill', 'none')
+                        .attr('stroke', '#b45309')
+                        .attr('stroke-width', 2)
+                        .attr('vector-effect', 'non-scaling-stroke')
+                        .attr('pointer-events', 'none');
+                    } else {
+                        el.append('circle')
+                        .attr('class', 'selection-ring')
+                        .attr('cx', x1).attr('cy', y).attr('r', 20)
+                        .attr('fill', 'none')
+                        .attr('stroke', '#b45309')
+                        .attr('stroke-width', 2)
+                        .attr('vector-effect', 'non-scaling-stroke')
+                        .attr('pointer-events', 'none');
+                    }
+                }
 
                 // ── Line kinds ──
                 if (LINE_STYLES[d.kind]) {
@@ -272,7 +338,14 @@ export default function TimelineCanvas({
                     .attr('stroke', 'none')
                     .on('click', (event) => {
                         event.stopPropagation();
-                        onSelectNode(d.id);
+                        if (event.ctrlKey || event.metaKey) onToggleSelectNode(d.id);
+                        else onSelectNode(d.id);
+                    })
+                    .on('mouseenter', function (event) {
+                        onHoverNode(d, event.clientX, event.clientY);
+                    })
+                    .on('mouseleave', function () {
+                        onHoverLeave();
                     });
                 }
 
@@ -306,8 +379,8 @@ export default function TimelineCanvas({
                         node.setAttribute('fill', 'none');
                     });
 
-                    // ── Edge creation handle (on selected node) ──
-                    if (d.id === selectedNodeId) {
+                    // ── Edge creation handle (only when exactly 1 node selected) ──
+                    if (isSelected && selectedNodeIds.size === 1) {
                         const handleX = x1 + 18;
                         const handleY = y;
                         el.append('circle')
@@ -324,6 +397,29 @@ export default function TimelineCanvas({
                         el.append('title').text('Drag to create edge');
                     }
 
+                    // ── Warning dot ──
+                    if (warningNodeIds.has(d.id)) {
+                        const dotX = x1 + 14;
+                        const dotY = y - 14;
+                        el.append('circle')
+                        .attr('class', 'warning-dot')
+                        .attr('cx', dotX).attr('cy', dotY).attr('r', 4)
+                        .attr('fill', '#f59e0b')
+                        .attr('stroke', '#fff')
+                        .attr('stroke-width', 1)
+                        .attr('opacity', 0.9);
+                    }
+
+                    // ── Lock glyph ──
+                    if (isLocked) {
+                        el.append('text')
+                        .attr('class', 'lock-glyph')
+                        .attr('x', x1 - 18).attr('y', y - 14)
+                        .attr('font-size', '10px')
+                        .attr('fill', '#9ca3af')
+                        .attr('pointer-events', 'none')
+                        .text('\uD83D\uDD12');
+                    }
 
                     // Hit area + interaction for icons
                     if (!clusteredIds.has(d.id)) {
@@ -340,14 +436,32 @@ export default function TimelineCanvas({
                             event.stopPropagation();
                             iconG.transition().duration(150).attr('transform', activeTransform);
                         })
-                        .on('pointerup', function () {
+                        .on('pointerup', function (event) {
                             iconG.transition().duration(150).attr('transform', baseTransform);
-                            onSelectNode(d.id);
+                            if (event.ctrlKey || event.metaKey) onToggleSelectNode(d.id);
+                            else onSelectNode(d.id);
                         })
                         .on('pointerleave', function () {
                             iconG.transition().duration(150).attr('transform', baseTransform);
+                        })
+                        .on('mouseenter', function (event) {
+                            onHoverNode(d, event.clientX, event.clientY);
+                        })
+                        .on('mouseleave', function () {
+                            onHoverLeave();
                         });
                     }
+                }
+
+                // ── Lock glyph for line kinds ──
+                if (LINE_STYLES[d.kind] && isLocked) {
+                    el.append('text')
+                    .attr('class', 'lock-glyph')
+                    .attr('x', x1 - 4).attr('y', y - 10)
+                    .attr('font-size', '10px')
+                    .attr('fill', '#9ca3af')
+                    .attr('pointer-events', 'none')
+                    .text('\uD83D\uDD12');
                 }
 
                 // ── Label ──
@@ -362,30 +476,33 @@ export default function TimelineCanvas({
 
                 el.append('title').text(d.label);
             });
-            // ── Shared cluster hit circles ──
-            nodeGroup.selectAll('.cluster-hit')
-            .data(clusters, (d, i) => i)
-            .join('circle')
-            .attr('class', 'cluster-hit node-hitarea')
-            .attr('cx', (d) => d.cx)
-            .attr('cy', (d) => d.cy)
-            .attr('r', 22)
-            .attr('fill', 'transparent')
-            .attr('stroke', 'none')
-            .on('pointerdown', function (event) {
-                event.stopPropagation();
-                const d = d3.select(this).datum();
-                const svgRect = svgRef.current.getBoundingClientRect();
-                const t = d3.zoomTransform(svgRef.current);
-                const screenX = t.applyX(d.cx);
-                const screenY = t.applyY(d.cy);
-                onClusterTap({
-                    x: svgRect.left + screenX,
-                    y: svgRect.top + screenY,
-                    nodes: d.nodes.map((n) => nodeMap.get(n.id)),
+
+            // ── Shared cluster hit circles (editor only) ──
+            if (!readOnly) {
+                nodeGroup.selectAll('.cluster-hit')
+                .data(clusters, (d, i) => i)
+                .join('circle')
+                .attr('class', 'cluster-hit node-hitarea')
+                .attr('cx', (d) => d.cx)
+                .attr('cy', (d) => d.cy)
+                .attr('r', 22)
+                .attr('fill', 'transparent')
+                .attr('stroke', 'none')
+                .on('pointerdown', function (event) {
+                    event.stopPropagation();
+                    const d = d3.select(this).datum();
+                    const svgRect = svgRef.current.getBoundingClientRect();
+                    const t = d3.zoomTransform(svgRef.current);
+                    const screenX = t.applyX(d.cx);
+                    const screenY = t.applyY(d.cy);
+                    onClusterTap({
+                        x: svgRect.left + screenX,
+                        y: svgRect.top + screenY,
+                        nodes: d.nodes.map((n) => nodeMap.get(n.id)),
                 });
             });
-        }
+        }}
+
         // ─── Edge drag-to-create ──────────────────────────────────────────────────
         const dragPath = g.append('path')
         .attr('class', 'edge-drag-preview')
@@ -399,15 +516,6 @@ export default function TimelineCanvas({
         let dragging = false;
         let dragSourceId = null;
         let dragSourcePos = null;
-
-        function getNodeCenter(nodeId) {
-            const node = nodeMap.get(nodeId);
-            if (!node?.time?.derived) return null;
-            const x = xScale(node.time.derived.start);
-            const trackIdx = trackAssignment.get(nodeId) || 0;
-            const y = PADDING.top + trackIdx * LANE_HEIGHT + LANE_HEIGHT / 2;
-            return { x, y };
-        }
 
         function findNodeAtPoint(svgX, svgY) {
             for (const n of doc.nodes) {
@@ -461,6 +569,79 @@ export default function TimelineCanvas({
             document.addEventListener('pointerup', onUp);
         }
 
+        // ─── Marquee select (Ctrl+Drag on background) ────────────────────────────
+
+        let marqueeActive = false;
+        let marqueeStart = null;
+
+        function onSvgPointerDown(event) {
+            if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return;
+            if (event.target.classList?.contains('node-hitarea') ||
+                event.target.classList?.contains('edge-hitarea') ||
+                event.target.classList?.contains('edge-handle')) return;
+
+            marqueeActive = true;
+            const svgRect = svgRef.current.getBoundingClientRect();
+            const t = d3.zoomTransform(svgRef.current);
+            marqueeStart = {
+                x: t.invertX(event.clientX - svgRect.left),
+              y: t.invertY(event.clientY - svgRect.top),
+            };
+            marqueeRect.attr('display', null)
+            .attr('x', marqueeStart.x)
+            .attr('y', marqueeStart.y)
+            .attr('width', 0)
+            .attr('height', 0);
+
+            const onMove = (e) => {
+                if (!marqueeActive) return;
+                const rect = svgRef.current.getBoundingClientRect();
+                const transform = d3.zoomTransform(svgRef.current);
+                const cx = transform.invertX(e.clientX - rect.left);
+                const cy = transform.invertY(e.clientY - rect.top);
+                const x = Math.min(marqueeStart.x, cx);
+                const y = Math.min(marqueeStart.y, cy);
+                const w = Math.abs(cx - marqueeStart.x);
+                const h = Math.abs(cy - marqueeStart.y);
+                marqueeRect.attr('x', x).attr('y', y).attr('width', w).attr('height', h);
+            };
+
+            const onUp = (e) => {
+                document.removeEventListener('pointermove', onMove);
+                document.removeEventListener('pointerup', onUp);
+                if (!marqueeActive) return;
+                marqueeActive = false;
+                marqueeRect.attr('display', 'none');
+
+                const rect = svgRef.current.getBoundingClientRect();
+                const transform = d3.zoomTransform(svgRef.current);
+                const cx = transform.invertX(e.clientX - rect.left);
+                const cy = transform.invertY(e.clientY - rect.top);
+                const rx = Math.min(marqueeStart.x, cx);
+                const ry = Math.min(marqueeStart.y, cy);
+                const rw = Math.abs(cx - marqueeStart.x);
+                const rh = Math.abs(cy - marqueeStart.y);
+
+                const visibleIds = cullNodes(doc.nodes, containmentTree, currentScale(1) - currentScale(0));
+                const selected = [];
+                for (const n of doc.nodes) {
+                    if (!visibleIds.has(n.id) || !n.time?.derived) continue;
+                    const pos = getNodeCenter(n.id);
+                    if (!pos) continue;
+                    if (pos.x >= rx && pos.x <= rx + rw && pos.y >= ry && pos.y <= ry + rh) {
+                        selected.push(n.id);
+                    }
+                }
+                if (selected.length) onMarqueeSelect(selected);
+            };
+
+                document.addEventListener('pointermove', onMove);
+                document.addEventListener('pointerup', onUp);
+        }
+
+        svg.on('pointerdown.marquee', onSvgPointerDown);
+
+        // ─── Edge rendering ────────────────────────────────────────────────
 
         function renderEdges(ppy, visibleIds) {
             const lod = computeLODLevel(ppy);
@@ -478,6 +659,29 @@ export default function TimelineCanvas({
             .join('g')
             .attr('class', 'edge');
 
+            // ── Selection glow (behind visible path) ──
+            edgeSel.each(function (d) {
+                const el = d3.select(this);
+                if (selectedEdgeIds.has(d.id)) {
+                    const from = nodeMap.get(d.from);
+                    const to = nodeMap.get(d.to);
+                    if (!from?.time?.derived || !to?.time?.derived) return;
+                    const x1 = xScale(from.time.derived.start);
+                    const x2 = xScale(to.time.derived.start);
+                    const y1 = PADDING.top + (trackAssignment.get(d.from) || 0) * LANE_HEIGHT + LANE_HEIGHT / 2;
+                    const y2 = PADDING.top + (trackAssignment.get(d.to) || 0) * LANE_HEIGHT + LANE_HEIGHT / 2;
+                    const mx = (x1 + x2) / 2;
+                    el.append('path')
+                    .attr('d', `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`)
+                    .attr('fill', 'none')
+                    .attr('stroke', '#b45309')
+                    .attr('stroke-width', 5)
+                    .attr('opacity', 0.3)
+                    .attr('vector-effect', 'non-scaling-stroke')
+                    .attr('pointer-events', 'none');
+                }
+            });
+
             // ── Visible edge path ──
             edgeSel.append('path')
             .attr('d', (d) => {
@@ -493,12 +697,14 @@ export default function TimelineCanvas({
             })
             .attr('fill', 'none')
             .attr('stroke', (d) => getEdgeColor(d))
-            .attr('stroke-width', 1.5)
-            .attr('opacity', 0.7)
+            .attr('stroke-width', (d) => selectedEdgeIds.has(d.id) ? 3 : 1.5)
+            .attr('opacity', (d) =>
+            dimmedIds.has(d.from) || dimmedIds.has(d.to) ? 0.1 : 1
+            )
             .attr('vector-effect', 'non-scaling-stroke')
             .attr('shape-rendering', 'geometricPrecision');
 
-            // ── Edge hit area (12px transparent) ──
+            // ── Edge hit area ──
             edgeSel.append('path')
             .attr('d', (d) => {
                 const from = nodeMap.get(d.from);
@@ -518,15 +724,37 @@ export default function TimelineCanvas({
             .style('cursor', 'pointer')
             .on('click', (event, d) => {
                 event.stopPropagation();
-                onSelectEdge(d.id);
+                if (event.ctrlKey || event.metaKey) onToggleSelectEdge(d.id);
+                else onSelectEdge(d.id);
             });
 
-            edgeSel.append('title')
-            .text((d) => {
-                const from = nodeMap.get(d.from)?.label || d.from;
-                const to = nodeMap.get(d.to)?.label || d.to;
-                return `${from} → ${to} (${d.kind})`;
-            });
+                // Warning dot at edge midpoint
+                edgeSel.each(function (d) {
+                    if (!warningEdgeIds.has(d.id)) return;
+                    const from = nodeMap.get(d.from);
+                    const to = nodeMap.get(d.to);
+                    if (!from?.time?.derived || !to?.time?.derived) return;
+                    const x1 = xScale(from.time.derived.start);
+                    const x2 = xScale(to.time.derived.start);
+                    const y1 = PADDING.top + (trackAssignment.get(d.from) || 0) * LANE_HEIGHT + LANE_HEIGHT / 2;
+                    const y2 = PADDING.top + (trackAssignment.get(d.to) || 0) * LANE_HEIGHT + LANE_HEIGHT / 2;
+                    d3.select(this).append('circle')
+                    .attr('class', 'warning-dot')
+                    .attr('cx', (x1 + x2) / 2)
+                    .attr('cy', (y1 + y2) / 2)
+                    .attr('r', 4)
+                    .attr('fill', '#f59e0b')
+                    .attr('stroke', '#fff')
+                    .attr('stroke-width', 1)
+                    .attr('opacity', 0.9);
+                });
+
+                edgeSel.append('title')
+                .text((d) => {
+                    const from = nodeMap.get(d.from)?.label || d.from;
+                    const to = nodeMap.get(d.to)?.label || d.to;
+                    return `${from} → ${to} (${d.kind})`;
+                });
         }
 
         function renderGaps(ppy, visibleIds) {
@@ -641,9 +869,15 @@ export default function TimelineCanvas({
 
         return () => {
             svg.on('.zoom', null);
+            svg.on('pointerdown.marquee', null);
             svg.selectAll('*').remove();
         };
-    }, [doc, containmentTree, trackAssignment, sortedNodes, gaps, height, onCreateNode, onCreateEdge, selectedNodeId]);
+    }, [doc, containmentTree, trackAssignment, sortedNodes, gaps, height,
+    onCreateNode, onCreateEdge, onClusterTap,
+    selectedNodeIds, selectedEdgeIds, lockedNodeIds,
+    onToggleSelectNode, onToggleSelectEdge, onMarqueeSelect,
+    dimmedIds, warningNodeIds, warningEdgeIds,
+    onHoverNode, onHoverLeave]);
 
     return (
         <>
@@ -651,6 +885,9 @@ export default function TimelineCanvas({
             .node-hitarea { cursor: pointer; }
             .edge-hitarea { cursor: pointer; }
             .edge-handle { cursor: crosshair; }
+            .selection-ring { pointer-events: none; }
+            .lock-glyph { pointer-events: none; }
+            .marquee-rect { pointer-events: none; }
             `}</style>
             <svg
             ref={svgRef}

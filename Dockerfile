@@ -28,6 +28,7 @@ COPY backend/package*.json ./
 RUN npm install --omit=dev
 COPY backend/ ./
 RUN npx prisma generate
+CMD npm run generate:enums
 
 # --- Stage 3: runtime image ---
 FROM node:20-bookworm AS runtime

@@ -1,6 +1,6 @@
-import { loadFixture } from './timelineSchema/fixtures/loadFixture.js';
-import { createTimeline, saveTimeline } from './src/services/timelineStorage.js';
-import { prisma } from './src/db/prisma.js';
+import { loadFixture } from '../timelineSchema/fixtures/loadFixture.js';
+import { createTimeline, saveTimeline } from '../src/services/timelineStorage.js';
+import { prisma } from '../src/db/prisma.js';
 
 const user = await prisma.user.findFirst();
 if (!user) { console.error('No user found'); process.exit(1); }
